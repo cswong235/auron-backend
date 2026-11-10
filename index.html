@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auron API</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" />
+  <style>
+    body {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 30px 20px;
+      background: #0b0d1a;
+      color: #dfe3f2;
+      font-family: 'Poppins', sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    h1, h2 { color: #7fc1f0; font-weight: 600; }
+    h1 { border-bottom: 2px solid #2a2f4d; padding-bottom: 8px; }
+    h2 { margin-top: 36px; }
+    code, pre { background: #070812; color: #b7a6ff; border-radius: 6px; }
+    code { padding: 1px 5px; }
+    pre { padding: 10px; overflow-x: auto; }
+    .route { background: #141628; border: 1px solid #2a2f4d; border-radius: 12px; padding: 12px 16px; margin: 14px 0; }
+    .route h3 { margin: 0 0 8px; font-family: monospace; font-size: 16px; color: #fff; }
+    .method { display: inline-block; width: 64px; padding: 2px 0; margin-right: 8px; border-radius: 6px; text-align: center; font-size: 13px; color: #fff; }
+    .get { background: #3f8f6b; }
+    .post { background: #4a90c2; }
+    .patch { background: #8e7cc3; }
+    .delete { background: #c2464a; }
+    .auth { font-size: 12px; color: #8b8fa8; }
+    table { border-collapse: collapse; margin: 6px 0; }
+    td, th { border: 1px solid #2a2f4d; padding: 4px 10px; text-align: left; }
+  </style>
+</head>
+<body>
+  <h1>Auron API</h1>
+  <p>The backend for Auron. All requests and responses use JSON.</p>
+
+  <h2>Authentication</h2>
+  <p>Routes marked <span class="auth">🔒 Requires login</span> need the <code>access_token</code> from <code>/login</code> or <code>/signup</code>, sent as a header:</p>
+  <pre>Authorization: Bearer &lt;access_token&gt;</pre>
+  <p>A missing or invalid token returns <code>401 Unauthorized</code>.</p>
+
+  <h2>Currencies</h2>
+  <p>MYR is the pivot currency. Every amount is stored in MYR as <code>amount_myr</code>, along with what the user typed as <code>input_amount</code> and <code>input_currency</code>.</p>
+  <p>Rates are saved as 1 MYR = <code>rate</code> units of a currency, so converting to MYR is <code>amount / rate</code>, and converting from MYR is <code>amount_myr * rate</code>.</p>
+
+  <h2>General</h2>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/</h3>
+    <p>This page.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/health</h3>
+    <p>Checks that the server is running.</p>
+    <pre>{ "status": "ok" }</pre>
+  </div>
+
+  <h2>Accounts</h2>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/signup</h3>
+    <p>Creates an account and logs it in. A username is made from the part of the email before the <code>@</code>.</p>
+    <pre>{ "email": "tester@example.com", "password": "password123" }</pre>
+    <p>Returns <code>201</code> with <code>{ user, session }</code>. Returns <code>409</code> if the email is already in use.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/login</h3>
+    <p>Logs in with an email and password.</p>
+    <pre>{ "email": "tester@example.com", "password": "password123" }</pre>
+    <p>Returns <code>{ session }</code>. Use <code>session.access_token</code> for the routes below. Returns <code>401</code> on wrong details.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/profile <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns the logged in user.</p>
+    <pre>{ "id": "...", "username": "tester", "created_at": "..." }</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/users <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns every user except yourself, as an array of <code>{ id, username, created_at }</code>.</p>
+  </div>
+
+  <h2>Settings</h2>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/settings <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns your settings.</p>
+    <pre>{
+  "user_id": "...",
+  "default_deduction": "today",
+  "monthly_setup": "always_prompt",
+  "default_overspend": "next_day",
+  "default_income": "today",
+  "default_currency": "MYR",
+  "timezone": "Asia/Kuala_Lumpur",
+  "updated_at": "..."
+}</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method patch">PATCH</span>/settings <span class="auth">🔒 Requires login</span></h3>
+    <p>Changes your default currency.</p>
+    <pre>{ "default_currency": "SGD" }</pre>
+    <p>Returns <code>{ message, result }</code>. Returns <code>400</code> if the currency isn't a 3 letter code.</p>
+  </div>
+
+  <h2>Monthly plans</h2>
+  <p>A plan holds a month's allowance and daily budget. <code>month</code> is always the first day of the month, e.g. <code>2026-11-01</code>.</p>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/monthly-plans/current <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns your plan for a month, or <code>null</code> if you haven't set it up yet.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>month</code></td><td>Required. The month to look for.</td></tr>
+    </table>
+    <p>Example: <code>/monthly-plans/current?month=2026-11-01</code></p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/monthly-plans/previous <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns the allowance from your latest plan before a month, in your current default currency. Returns <code>null</code> for brand new users.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>month</code></td><td>Required. Plans before this month are checked.</td></tr>
+    </table>
+    <pre>{ "allowance": 1500, "currency": "MYR" }</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/monthly-plans <span class="auth">🔒 Requires login</span></h3>
+    <p>Creates this month's plan, and one daily budget for each day from <code>today</code> to the end of the month.</p>
+    <pre>{
+  "allowance": 1500,
+  "currency": "MYR",
+  "budget_mode": "auto",
+  "daily_amount": 50,
+  "today": "2026-11-10"
+}</pre>
+    <p><code>budget_mode</code> is <code>"auto"</code> to split the allowance evenly, or <code>"manual"</code> to use <code>daily_amount</code>, which is only needed for manual. Returns <code>201</code> with <code>{ message, result }</code>.</p>
+    <p>Returns <code>400</code> if a field is empty, the allowance is invalid, the manual daily budget adds up to more than the allowance, or there's no exchange rate for the currency.</p>
+  </div>
+
+  <h2>Daily budgets</h2>
+  <p>Each day's <code>remaining</code> is <code>daily_amount + adjustment_total - spent_total</code>. <code>spent_total</code> holds expenses deducted from that day, and <code>adjustment_total</code> holds incomes and spread expenses.</p>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/daily-budgets <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns every day of a month's plan, newest first.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>month</code></td><td>Required. The month to get the days of.</td></tr>
+    </table>
+    <pre>[{
+  "id": 12,
+  "date": "2026-11-10",
+  "adjustment_total": "0.00",
+  "spent_total": "12.50",
+  "streak_kept": false,
+  "daily_amount": "50.00",
+  "remaining": "37.50"
+}]</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/daily-budgets/older <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns every day of your latest month with a plan before <code>before</code>, newest first. Months you didn't set up are skipped. An empty array means there are no older plans.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>before</code></td><td>Required. The oldest month already loaded.</td></tr>
+    </table>
+    <p>Example: <code>/daily-budgets/older?before=2026-11-01</code> returns August's days if September and October weren't set up.</p>
+  </div>
+
+  <h2>Categories</h2>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/categories <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns the categories for a form as an array of <code>{ id, name }</code>. Categories used by both forms are included either way.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>type</code></td><td>Required. <code>expense</code> or <code>income</code>, otherwise <code>400</code>.</td></tr>
+    </table>
+  </div>
+
+  <h2>Expenses</h2>
+  <p>Expenses are logged on today, in your timezone. They can only be edited or deleted on the same day.</p>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/expenses <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns a day's expenses, newest first. Deleted expenses are left out.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>day_id</code></td><td>Required. The daily budget's id.</td></tr>
+    </table>
+    <pre>[{
+  "id": 3,
+  "category_id": 1,
+  "category_name": "Food",
+  "name": "Lunch",
+  "description": null,
+  "input_amount": "12.50",
+  "input_currency": "MYR",
+  "amount_myr": "12.50",
+  "deduction_option": "today",
+  "created_at": "..."
+}]</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/expenses <span class="auth">🔒 Requires login</span></h3>
+    <p>Logs an expense on today. <code>description</code> is optional.</p>
+    <pre>{
+  "name": "Lunch",
+  "description": "Chicken rice",
+  "category_id": 1,
+  "amount": 12.5,
+  "currency": "MYR",
+  "deduction_option": "today"
+}</pre>
+    <p><code>deduction_option</code> is <code>"today"</code> to take it off today's budget, or <code>"spread"</code> to take an even share off today and every day left in the month. Returns <code>201</code> with <code>{ message, result }</code>.</p>
+    <p>Returns <code>400</code> if a field is empty, the amount is invalid, there's no exchange rate for the currency, there's no budget for today, or <code>"spread"</code> is picked on the last day of the month.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method patch">PATCH</span>/expenses/:id <span class="auth">🔒 Requires login</span></h3>
+    <p>Edits an expense, using the same body as <code>POST /expenses</code>. The old amount is given back to the budget, then the new amount is taken off.</p>
+    <p>Returns <code>{ message, result }</code>. Returns <code>403</code> if the expense's day has ended, and <code>404</code> if there's no expense with that id.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method delete">DELETE</span>/expenses/:id <span class="auth">🔒 Requires login</span></h3>
+    <p>Deletes an expense and gives its amount back to the budget. The expense is kept in the database, but marked as deleted.</p>
+    <p>Returns <code>{ message }</code>. Returns <code>403</code> if the expense's day has ended, and <code>404</code> if there's no expense with that id.</p>
+  </div>
+
+  <h2>Incomes</h2>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/incomes <span class="auth">🔒 Requires login</span></h3>
+    <p>Logs an income on today. <code>description</code> is optional.</p>
+    <pre>{
+  "name": "Freelance job",
+  "description": "Logo design",
+  "category_id": 11,
+  "amount": 200,
+  "currency": "SGD",
+  "distribution": "spread"
+}</pre>
+    <p><code>distribution</code> is <code>"today"</code> to add it to today's budget, or <code>"spread"</code> to add an even share to today and every day left in the month. Returns <code>201</code> with <code>{ message, result }</code>.</p>
+    <p>Returns <code>400</code> if a field is empty, the amount is invalid, there's no exchange rate for the currency, there's no budget for today, or <code>"spread"</code> is picked on the last day of the month.</p>
+  </div>
+
+  <h2>Exchange rates</h2>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/exchange-rates <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns every saved rate, where 1 MYR = <code>rate</code> units of the currency. <code>rate_date</code> is the date the rate was published.</p>
+    <pre>[{ "currency": "SGD", "rate": "0.31574000", "rate_date": "2026-11-06" }]</pre>
+    <p>The first request of the day fetches the latest rates from the <a href="https://frankfurter.dev" style="color: #7fc1f0;">Frankfurter API</a>. If Frankfurter can't be reached, the last saved rates are returned instead.</p>
+  </div>
+
+  <h2>Friendships</h2>
+  <p>A friendship starts as <code>pending</code> when sent, then the receiver changes it to <code>accepted</code> or <code>declined</code>.</p>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/friendships <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns every friendship you're part of, whether you sent it or received it.</p>
+    <pre>[{ "id": 1, "user_id": "sender id", "friend_id": "receiver id", "status": "pending", "created_at": "..." }]</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/friendships <span class="auth">🔒 Requires login</span></h3>
+    <p>Sends a friend request. It's saved with a <code>pending</code> status.</p>
+    <pre>{ "friend_id": "id of the user to friend" }</pre>
+    <p>Returns <code>201</code> with <code>{ message, result }</code>.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method patch">PATCH</span>/friendships/:id <span class="auth">🔒 Requires login</span></h3>
+    <p>Accepts or declines a request sent to you. <code>:id</code> is the <strong>friendship's</strong> id.</p>
+    <pre>{ "status": "accepted" }</pre>
+    <p><code>status</code> must be <code>"accepted"</code> or <code>"declined"</code>, otherwise <code>400</code>. Returns <code>404</code> if there's no pending request with that id sent to you.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method delete">DELETE</span>/friendships/:id <span class="auth">🔒 Requires login</span></h3>
+    <p>Removes a friendship, whoever sent it. <code>:id</code> is the <strong>other user's</strong> id, not the friendship's id.</p>
+    <p>Returns <code>{ message, result }</code>, or <code>404</code> if there's no friendship with that user.</p>
+  </div>
+
+  <h2>Errors</h2>
+  <p>Errors come back as <code>{ "error": "message" }</code>. Unknown routes return <code>404</code> with <code>{ "error": "Route not found" }</code>.</p>
+</body>
+</html>
