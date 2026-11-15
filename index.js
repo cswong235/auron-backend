@@ -71,44 +71,29 @@ async function verifySession(req, res, next){
 
 app.get('/users', verifySession, async (req, res) => {
     // Select all users except for the one you log in as
-    try{
-        const result = await pool.query(`
-            SELECT id, username, created_at FROM users
-            WHERE id <> $1
-        `, [req.user.userId]);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later.", err });
-    }
+    const result = await pool.query(`
+        SELECT id, username, created_at FROM users
+        WHERE id <> $1
+    `, [req.user.userId]);
+    res.json(result.rows);
 });
 
 // Get your profile data
 app.get('/profile', verifySession, async (req, res) => {
-    try{
-        const result = await pool.query(`
-            SELECT id, username, created_at FROM users
-            WHERE id = $1
-        `, [req.user.userId]);
-        res.json(result.rows[0]);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later.", err });
-    }
+    const result = await pool.query(`
+        SELECT id, username, created_at FROM users
+        WHERE id = $1
+    `, [req.user.userId]);
+    res.json(result.rows[0]);
 });
 
 // Get the user's settings
 app.get('/settings', verifySession, async (req, res) => {
-    try{
-        const result = await pool.query(`
-            SELECT * FROM user_settings
-            WHERE user_id = $1
-        `, [req.user.userId]);
-        res.json(result.rows[0]);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    const result = await pool.query(`
+        SELECT * FROM user_settings
+        WHERE user_id = $1
+    `, [req.user.userId]);
+    res.json(result.rows[0]);
 });
 
 // Update the user's settings
@@ -119,18 +104,13 @@ app.patch('/settings', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Invalid currency." });
     }
 
-    try{
-        const result = await pool.query(`
-            UPDATE user_settings
-            SET default_currency = $1, updated_at = NOW()
-            WHERE user_id = $2
-            RETURNING *
-        `, [default_currency, req.user.userId]);
-        res.json({ message: "Settings updated", result: result.rows[0] });
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
-    }
+    const result = await pool.query(`
+        UPDATE user_settings
+        SET default_currency = $1, updated_at = NOW()
+        WHERE user_id = $2
+        RETURNING *
+    `, [default_currency, req.user.userId]);
+    res.json({ message: "Settings updated", result: result.rows[0] });
 });
 
 // Get the user's plan for a month, e.g. /monthly-plans/current?month=2026-10-01
@@ -141,17 +121,12 @@ app.get('/monthly-plans/current', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Month is missing." });
     }
 
-    try{
-        const result = await pool.query(`
-            SELECT * FROM monthly_plans
-            WHERE user_id = $1 AND month = $2
-        `, [req.user.userId, month]);
-        // null means the user hasn't set up this month yet
-        res.json(result.rows[0] || null);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    const result = await pool.query(`
+        SELECT * FROM monthly_plans
+        WHERE user_id = $1 AND month = $2
+    `, [req.user.userId, month]);
+    // null means the user hasn't set up this month yet
+    res.json(result.rows[0] || null);
 });
 
 // Get the allowance from the user's latest plan before a month, e.g. /monthly-plans/previous?month=2026-11-01
@@ -161,36 +136,31 @@ app.get('/monthly-plans/previous', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Month is missing." });
     }
 
-    try{
-        const result = await pool.query(`
-            SELECT p.allowance_input_amount, p.allowance_input_currency, p.allowance_myr,
-                s.default_currency, r.rate
-            FROM monthly_plans p
-            JOIN user_settings s ON s.user_id = p.user_id
-            LEFT JOIN exchange_rates r ON r.currency = s.default_currency
-            WHERE p.user_id = $1 AND p.month < $2
-            ORDER BY p.month DESC
-            LIMIT 1
-        `, [req.user.userId, month]);
+    const result = await pool.query(`
+        SELECT p.allowance_input_amount, p.allowance_input_currency, p.allowance_myr,
+            s.default_currency, r.rate
+        FROM monthly_plans p
+        JOIN user_settings s ON s.user_id = p.user_id
+        LEFT JOIN exchange_rates r ON r.currency = s.default_currency
+        WHERE p.user_id = $1 AND p.month < $2
+        ORDER BY p.month DESC
+        LIMIT 1
+    `, [req.user.userId, month]);
 
-        // No earlier plan means this is a brand new user
-        if(result.rows.length === 0){
-            return res.json(null);
-        }
-        const plan = result.rows[0];
-
-        // Use the allowance as it was typed if it's in the user's currency,
-        // otherwise convert the MYR amount at today's rate
-        let allowance = Number(plan.allowance_input_amount);
-        if(plan.allowance_input_currency !== plan.default_currency){
-            allowance = Math.round(Number(plan.allowance_myr) * Number(plan.rate) * 100) / 100;
-        }
-
-        res.json({ allowance, currency: plan.default_currency });
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
+    // No earlier plan means this is a brand new user
+    if(result.rows.length === 0){
+        return res.json(null);
     }
+    const plan = result.rows[0];
+
+    // Use the allowance as it was typed if it's in the user's currency,
+    // otherwise convert the MYR amount at today's rate
+    let allowance = Number(plan.allowance_input_amount);
+    if(plan.allowance_input_currency !== plan.default_currency){
+        allowance = Math.round(Number(plan.allowance_myr) * Number(plan.rate) * 100) / 100;
+    }
+
+    res.json({ allowance, currency: plan.default_currency });
 });
 
 // Create this month's plan and one daily_budgets row for each day left in the month
@@ -204,6 +174,9 @@ app.post('/monthly-plans', verifySession, async (req, res) => {
     }
     if(isNaN(allowance) || allowance <= 0){
         return res.status(400).json({ error: "Invalid allowance value." });
+    }
+    if(!['auto', 'manual'].includes(budget_mode)){
+        return res.status(400).json({ error: "Budget mode must be either 'auto' or 'manual'." });
     }
 
     // Count the days left in the month, including today
@@ -228,33 +201,36 @@ app.post('/monthly-plans', verifySession, async (req, res) => {
     const monthText = String(month).padStart(2, '0');
     const monthStart = `${year}-${monthText}-01`;
 
+    // MYR is the pivot currency: 1 MYR = rate units of the other currency
+    const rateResult = await pool.query(`
+        SELECT rate FROM exchange_rates
+        WHERE currency = $1
+    `, [currency]);
+    if(rateResult.rows.length === 0){
+        return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
+    }
+    const rate = Number(rateResult.rows[0].rate);
+
+    // Convert to MYR, and work in cents so the daily amounts add up to the allowance exactly
+    const allowanceMyrCents = Math.round(allowanceCents / rate);
+    let dailyCents;
+    let leftoverCents = 0;
+
+    if(budget_mode === 'auto'){
+        // Split evenly, rounding down, then hand out the leftover cents
+        // one at a time to the first few days
+        dailyCents = Math.floor(allowanceMyrCents / daysLeft);
+        leftoverCents = allowanceMyrCents - dailyCents * daysLeft;
+    }else{
+        // Round down so the days can't add up to more than the allowance after converting
+        dailyCents = Math.floor(inputDailyCents / rate);
+    }
+
+    const client = await pool.connect();
     try{
-        // MYR is the pivot currency: 1 MYR = rate units of the other currency
-        const rateResult = await pool.query(`
-            SELECT rate FROM exchange_rates
-            WHERE currency = $1
-        `, [currency]);
-        if(rateResult.rows.length === 0){
-            return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
-        }
-        const rate = Number(rateResult.rows[0].rate);
+        await client.query('BEGIN');
 
-        // Convert to MYR, and work in cents so the daily amounts add up to the allowance exactly
-        const allowanceMyrCents = Math.round(allowanceCents / rate);
-        let dailyCents;
-        let leftoverCents = 0;
-
-        if(budget_mode === 'auto'){
-            // Split evenly, rounding down, then hand out the leftover cents
-            // one at a time to the first few days
-            dailyCents = Math.floor(allowanceMyrCents / daysLeft);
-            leftoverCents = allowanceMyrCents - dailyCents * daysLeft;
-        }else{
-            // Round down so the days can't add up to more than the allowance after converting
-            dailyCents = Math.floor(inputDailyCents / rate);
-        }
-
-        const planResult = await pool.query(`
+        const planResult = await client.query(`
             INSERT INTO monthly_plans (user_id, month, allowance_input_amount, allowance_input_currency,
                 allowance_myr, budget_mode, daily_amount)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -275,15 +251,18 @@ app.post('/monthly-plans', verifySession, async (req, res) => {
             rows.push(`($${n + 1}, $${n + 2}, $${n + 3}, $${n + 4})`);
         }
 
-        await pool.query(`
+        await client.query(`
             INSERT INTO daily_budgets (plan_id, user_id, date, adjustment_total)
             VALUES ${rows.join(', ')}
         `, values);
 
+        await client.query('COMMIT');
         res.status(201).json({ message: "Monthly plan created", result: plan });
     }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+        await client.query('ROLLBACK');
+        throw err;
+    }finally{
+        client.release();
     }
 });
 
@@ -294,22 +273,17 @@ app.get('/daily-budgets', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Month is missing." });
     }
 
-    try{
-        // remaining = the daily budget + any adjustments - what was spent
-        const result = await pool.query(`
-            SELECT d.id, to_char(d.date, 'YYYY-MM-DD') AS date, d.adjustment_total, d.spent_total,
-                d.streak_kept, p.daily_amount,
-                p.daily_amount + d.adjustment_total - d.spent_total AS remaining
-            FROM daily_budgets d
-            JOIN monthly_plans p ON d.plan_id = p.id
-            WHERE d.user_id = $1 AND p.month = $2
-            ORDER BY d.date DESC
-        `, [req.user.userId, month]);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    // remaining = the daily budget + any adjustments - what was spent
+    const result = await pool.query(`
+        SELECT d.id, to_char(d.date, 'YYYY-MM-DD') AS date, d.adjustment_total, d.spent_total,
+            d.streak_kept, p.daily_amount,
+            p.daily_amount + d.adjustment_total - d.spent_total AS remaining
+        FROM daily_budgets d
+        JOIN monthly_plans p ON d.plan_id = p.id
+        WHERE d.user_id = $1 AND p.month = $2
+        ORDER BY d.date DESC
+    `, [req.user.userId, month]);
+    res.json(result.rows);
 });
 
 // Get every day of the latest month with a plan before a month, newest first
@@ -320,25 +294,20 @@ app.get('/daily-budgets/older', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Month is missing." });
     }
 
-    try{
-        // An empty list means there are no older plans
-        const result = await pool.query(`
-            SELECT d.id, to_char(d.date, 'YYYY-MM-DD') AS date, d.adjustment_total, d.spent_total,
-                d.streak_kept, p.daily_amount,
-                p.daily_amount + d.adjustment_total - d.spent_total AS remaining
-            FROM daily_budgets d
-            JOIN monthly_plans p ON d.plan_id = p.id
-            WHERE d.user_id = $1 AND p.month = (
-                SELECT MAX(month) FROM monthly_plans
-                WHERE user_id = $1 AND month < $2
-            )
-            ORDER BY d.date DESC
-        `, [req.user.userId, before]);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    // An empty list means there are no older plans
+    const result = await pool.query(`
+        SELECT d.id, to_char(d.date, 'YYYY-MM-DD') AS date, d.adjustment_total, d.spent_total,
+            d.streak_kept, p.daily_amount,
+            p.daily_amount + d.adjustment_total - d.spent_total AS remaining
+        FROM daily_budgets d
+        JOIN monthly_plans p ON d.plan_id = p.id
+        WHERE d.user_id = $1 AND p.month = (
+            SELECT MAX(month) FROM monthly_plans
+            WHERE user_id = $1 AND month < $2
+        )
+        ORDER BY d.date DESC
+    `, [req.user.userId, before]);
+    res.json(result.rows);
 });
 
 // Get the categories for a form, e.g. /categories?type=expense
@@ -349,17 +318,12 @@ app.get('/categories', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Type must be either 'expense' or 'income'." });
     }
 
-    try{
-        const result = await pool.query(`
-            SELECT id, name FROM categories
-            WHERE type = $1 OR type = 'both'
-            ORDER BY id
-        `, [type]);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    const result = await pool.query(`
+        SELECT id, name FROM categories
+        WHERE type = $1 OR type = 'both'
+        ORDER BY id
+    `, [type]);
+    res.json(result.rows);
 });
 
 // Convert an amount to MYR, the pivot currency: 1 MYR = rate units of the other currency
@@ -389,6 +353,9 @@ function checkExpenseFields({ name, category_id, amount, currency, deduction_opt
     if(isNaN(amount) || Math.round(amount * 100) <= 0){
         return "Invalid amount.";
     }
+    if(!['today', 'spread'].includes(deduction_option)){
+        return "Deduction option must be either 'today' or 'spread'.";
+    }
     return null;
 }
 
@@ -404,9 +371,9 @@ async function findToday(userId){
 }
 
 // Apply an expense to the budget, or take it back off with a direction of -1
-async function applyExpense(planId, date, amountMyr, deductionOption, direction){
+async function applyExpense(client, planId, date, amountMyr, deductionOption, direction){
     if(deductionOption === 'today'){
-        await pool.query(`
+        await client.query(`
             UPDATE daily_budgets
             SET spent_total = spent_total + $1, updated_at = NOW()
             WHERE plan_id = $2 AND date = $3
@@ -414,13 +381,13 @@ async function applyExpense(planId, date, amountMyr, deductionOption, direction)
         return;
     }
 
-    await spreadOverDays(planId, date, amountMyr, direction);
+    await spreadOverDays(client, planId, date, amountMyr, direction);
 }
 
 // Add an income to the budget, either on today or split across the rest of the month
-async function applyIncome(planId, date, amountMyr, distribution){
+async function applyIncome(client, planId, date, amountMyr, distribution){
     if(distribution === 'today'){
-        await pool.query(`
+        await client.query(`
             UPDATE daily_budgets
             SET adjustment_total = adjustment_total + $1, updated_at = NOW()
             WHERE plan_id = $2 AND date = $3
@@ -428,12 +395,12 @@ async function applyIncome(planId, date, amountMyr, distribution){
         return;
     }
 
-    await spreadOverDays(planId, date, amountMyr, -1);
+    await spreadOverDays(client, planId, date, amountMyr, -1);
 }
 
 // Spread an amount over this day and the rest of the month
 // A direction of 1 takes it off each day's budget, and -1 adds it on
-async function spreadOverDays(planId, date, amountMyr, direction){
+async function spreadOverDays(client, planId, date, amountMyr, direction){
     // Split evenly, rounding down, then hand out the leftover cents
     // one at a time to the first few days
     const daysLeft = daysLeftInMonth(date);
@@ -442,7 +409,8 @@ async function spreadOverDays(planId, date, amountMyr, direction){
     const leftoverCents = amountCents - shareCents * daysLeft;
 
     // One query updates all of the days
-    await pool.query(`
+    // Ex: RMXXX adjustment - (1) * (0.11 + (0.01 or 0))
+    await client.query(`
         UPDATE daily_budgets
         SET adjustment_total = adjustment_total
                 - $1::numeric * ($2::numeric + CASE WHEN date < $3::date + $4::integer THEN 0.01 ELSE 0 END),
@@ -471,20 +439,15 @@ app.get('/expenses', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Day is missing." });
     }
 
-    try{
-        const result = await pool.query(`
-            SELECT e.id, e.category_id, c.name AS category_name, e.name, e.description, e.input_amount,
-                e.input_currency, e.amount_myr, e.deduction_option, e.created_at
-            FROM expenses e
-            JOIN categories c ON e.category_id = c.id
-            WHERE e.user_id = $1 AND e.day_id = $2 AND e.deleted_at IS NULL
-            ORDER BY e.created_at DESC
-        `, [req.user.userId, day_id]);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    const result = await pool.query(`
+        SELECT e.id, e.category_id, c.name AS category_name, e.name, e.description, e.input_amount,
+            e.input_currency, e.amount_myr, e.deduction_option, e.created_at
+        FROM expenses e
+        JOIN categories c ON e.category_id = c.id
+        WHERE e.user_id = $1 AND e.day_id = $2 AND e.deleted_at IS NULL
+        ORDER BY e.created_at DESC
+    `, [req.user.userId, day_id]);
+    res.json(result.rows);
 });
 
 // Log an expense on today, the day in the user's timezone
@@ -497,34 +460,40 @@ app.post('/expenses', verifySession, async (req, res) => {
         return res.status(400).json({ error: fieldError });
     }
 
+    const amountMyr = await convertToMyr(amount, currency);
+    if(amountMyr === null){
+        return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
+    }
+
+    const day = await findToday(userId);
+    if(!day){
+        return res.status(400).json({ error: "There's no budget set up for today." });
+    }
+
+    if(deduction_option === 'spread' && daysLeftInMonth(day.date) === 1){
+        return res.status(400).json({ error: "You can't redistribute a cost on the last day of the month." });
+    }
+
+    const client = await pool.connect();
     try{
-        const amountMyr = await convertToMyr(amount, currency);
-        if(amountMyr === null){
-            return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
-        }
+        await client.query('BEGIN');
 
-        const day = await findToday(userId);
-        if(!day){
-            return res.status(400).json({ error: "There's no budget set up for today." });
-        }
-
-        if(deduction_option === 'spread' && daysLeftInMonth(day.date) === 1){
-            return res.status(400).json({ error: "You can't redistribute a cost on the last day of the month." });
-        }
-
-        const result = await pool.query(`
+        const result = await client.query(`
             INSERT INTO expenses (user_id, day_id, category_id, name, description, input_amount,
                 input_currency, amount_myr, deduction_option, overspend_option)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING *
         `, [userId, day.id, category_id, name, description || null, Math.round(amount * 100) / 100,
             currency, amountMyr, deduction_option, day.default_overspend]);
-        await applyExpense(day.plan_id, day.date, amountMyr, deduction_option, 1);
+        await applyExpense(client, day.plan_id, day.date, amountMyr, deduction_option, 1);
 
+        await client.query('COMMIT');
         res.status(201).json({ message: "Expense added", result: result.rows[0] });
     }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+        await client.query('ROLLBACK');
+        throw err;
+    }finally{
+        client.release();
     }
 });
 
@@ -538,28 +507,31 @@ app.patch('/expenses/:id', verifySession, async (req, res) => {
         return res.status(400).json({ error: fieldError });
     }
 
-    try{
-        const amountMyr = await convertToMyr(amount, currency);
-        if(amountMyr === null){
-            return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
-        }
+    const amountMyr = await convertToMyr(amount, currency);
+    if(amountMyr === null){
+        return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
+    }
 
-        const expense = await findExpenseToChange(req.params.id, req.user.userId);
-        if(!expense){
-            return res.status(404).json({ error: "Expense not found." });
-        }
-        if(!expense.is_today){
-            return res.status(403).json({ error: "Expenses are locked once their day ends." });
-        }
-        if(deduction_option === 'spread' && daysLeftInMonth(expense.date) === 1){
-            return res.status(400).json({ error: "You can't redistribute a cost on the last day of the month." });
-        }
+    const expense = await findExpenseToChange(req.params.id, req.user.userId);
+    if(!expense){
+        return res.status(404).json({ error: "Expense not found." });
+    }
+    if(!expense.is_today){
+        return res.status(403).json({ error: "Expenses are locked once their day ends." });
+    }
+    if(deduction_option === 'spread' && daysLeftInMonth(expense.date) === 1){
+        return res.status(400).json({ error: "You can't redistribute a cost on the last day of the month." });
+    }
+
+    const client = await pool.connect();
+    try{
+        await client.query('BEGIN');
 
         // Take the old amount back off the budget, then apply the new one
-        await applyExpense(expense.plan_id, expense.date, Number(expense.amount_myr), expense.deduction_option, -1);
-        await applyExpense(expense.plan_id, expense.date, amountMyr, deduction_option, 1);
+        await applyExpense(client, expense.plan_id, expense.date, Number(expense.amount_myr), expense.deduction_option, -1);
+        await applyExpense(client, expense.plan_id, expense.date, amountMyr, deduction_option, 1);
 
-        const result = await pool.query(`
+        const result = await client.query(`
             UPDATE expenses
             SET category_id = $1, name = $2, description = $3, input_amount = $4, input_currency = $5,
                 amount_myr = $6, deduction_option = $7, updated_at = NOW()
@@ -568,36 +540,45 @@ app.patch('/expenses/:id', verifySession, async (req, res) => {
         `, [category_id, name, description || null, Math.round(amount * 100) / 100, currency,
             amountMyr, deduction_option, req.params.id]);
 
+        await client.query('COMMIT');
         res.json({ message: "Expense updated", result: result.rows[0] });
     }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+        await client.query('ROLLBACK');
+        throw err;
+    }finally{
+        client.release();
     }
 });
 
 // Soft delete an expense
 // Expenses are locked once their day ends
 app.delete('/expenses/:id', verifySession, async (req, res) => {
-    try{
-        const expense = await findExpenseToChange(req.params.id, req.user.userId);
-        if(!expense){
-            return res.status(404).json({ error: "Expense not found." });
-        }
-        if(!expense.is_today){
-            return res.status(403).json({ error: "Expenses are locked once their day ends." });
-        }
+    const expense = await findExpenseToChange(req.params.id, req.user.userId);
+    if(!expense){
+        return res.status(404).json({ error: "Expense not found." });
+    }
+    if(!expense.is_today){
+        return res.status(403).json({ error: "Expenses are locked once their day ends." });
+    }
 
-        await pool.query(`
+    const client = await pool.connect();
+    try{
+        await client.query('BEGIN');
+
+        await client.query(`
             UPDATE expenses
             SET deleted_at = NOW(), updated_at = NOW()
             WHERE id = $1
         `, [req.params.id]);
-        await applyExpense(expense.plan_id, expense.date, Number(expense.amount_myr), expense.deduction_option, -1);
+        await applyExpense(client, expense.plan_id, expense.date, Number(expense.amount_myr), expense.deduction_option, -1);
 
+        await client.query('COMMIT');
         res.json({ message: "Expense deleted" });
     }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+        await client.query('ROLLBACK');
+        throw err;
+    }finally{
+        client.release();
     }
 });
 
@@ -612,35 +593,44 @@ app.post('/incomes', verifySession, async (req, res) => {
     if(isNaN(amount) || Math.round(amount * 100) <= 0){
         return res.status(400).json({ error: "Invalid amount." });
     }
+    if(!['today', 'spread'].includes(distribution)){
+        return res.status(400).json({ error: "Distribution must be either 'today' or 'spread'." });
+    }
 
+    const amountMyr = await convertToMyr(amount, currency);
+    if(amountMyr === null){
+        return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
+    }
+
+    const day = await findToday(userId);
+    if(!day){
+        return res.status(400).json({ error: "There's no budget set up for today." });
+    }
+
+    if(distribution === 'spread' && daysLeftInMonth(day.date) === 1){
+        return res.status(400).json({ error: "You can't distribute income on the last day of the month." });
+    }
+
+    const client = await pool.connect();
     try{
-        const amountMyr = await convertToMyr(amount, currency);
-        if(amountMyr === null){
-            return res.status(400).json({ error: `There's no exchange rate for ${currency} yet.` });
-        }
+        await client.query('BEGIN');
 
-        const day = await findToday(userId);
-        if(!day){
-            return res.status(400).json({ error: "There's no budget set up for today." });
-        }
-
-        if(distribution === 'spread' && daysLeftInMonth(day.date) === 1){
-            return res.status(400).json({ error: "You can't distribute income on the last day of the month." });
-        }
-
-        const result = await pool.query(`
+        const result = await client.query(`
             INSERT INTO incomes (user_id, day_id, category_id, name, description, input_amount,
                 input_currency, amount_myr, distribution)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             RETURNING *
         `, [userId, day.id, category_id, name, description || null, Math.round(amount * 100) / 100,
             currency, amountMyr, distribution]);
-        await applyIncome(day.plan_id, day.date, amountMyr, distribution);
+        await applyIncome(client, day.plan_id, day.date, amountMyr, distribution);
 
+        await client.query('COMMIT');
         res.status(201).json({ message: "Income added", result: result.rows[0] });
     }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+        await client.query('ROLLBACK');
+        throw err;
+    }finally{
+        client.release();
     }
 });
 
@@ -670,10 +660,17 @@ async function refreshRates(){
         for(let i = 0; i < currencies.length; i++){
             values.push(currencies[i], data.rates[currencies[i]], data.date);
 
+            // Skip three each loop since there are three types of data per currency
+            // currency code, rate and date
             const n = i * 3;
             rows.push(`($${n + 1}, $${n + 2}, $${n + 3})`);
         }
+        // Ex:
+        // rows = ['($1, $2, $3)', '($4, $5, $6)', '($7, $8, $9)', ..., '($25, $26, $27)']
 
+        /* values = ['SGD', 0.3144, '2026-11-13',
+                'USD', 0.2410, '2026-11-13',
+                'EUR', 0.2071, '2026-11-13',.... */
         await pool.query(`
             INSERT INTO exchange_rates (currency, rate, rate_date)
             VALUES ${rows.join(', ')}
@@ -688,48 +685,33 @@ async function refreshRates(){
 // Get the exchange rates
 // 1 MYR = rate units of each currency
 app.get('/exchange-rates', verifySession, async (req, res) => {
-    try{
-        await refreshRates();
+    await refreshRates();
 
-        const result = await pool.query(`
-            SELECT currency, rate, to_char(rate_date, 'YYYY-MM-DD') AS rate_date
-            FROM exchange_rates
-        `);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later." });
-    }
+    const result = await pool.query(`
+        SELECT currency, rate, to_char(rate_date, 'YYYY-MM-DD') AS rate_date
+        FROM exchange_rates
+    `);
+    res.json(result.rows);
 });
 
 app.post('/friendships', verifySession, async (req, res) => {
     // Select all friendships
     const { friend_id } = req.body;
-    try{
-        const result = await pool.query(`
-            INSERT INTO friendships (user_id, friend_id)
-            VALUES ($1, $2)
-            RETURNING *    
-        `, [req.user.userId, friend_id]);
-        res.status(201).json({ message: "Friend added successfully", result: result.rows[0] })
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
-    }
+    const result = await pool.query(`
+        INSERT INTO friendships (user_id, friend_id)
+        VALUES ($1, $2)
+        RETURNING *
+    `, [req.user.userId, friend_id]);
+    res.status(201).json({ message: "Friend added successfully", result: result.rows[0] })
 });
 
 app.get('/friendships', verifySession, async (req, res) => {
-    try{
-        // Only return the people the logged in user is following
-        const result = await pool.query(`
-            SELECT * FROM friendships
-            WHERE user_id = $1 OR friend_id = $1
-        `, [req.user.userId]);
-        res.json(result.rows);
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: "Something went wrong, please check back again later.", err });
-    }
+    // Only return the people the logged in user is following
+    const result = await pool.query(`
+        SELECT * FROM friendships
+        WHERE user_id = $1 OR friend_id = $1
+    `, [req.user.userId]);
+    res.json(result.rows);
 });
 
 app.patch('/friendships/:id', verifySession, async (req, res) => {
@@ -740,45 +722,40 @@ app.patch('/friendships/:id', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Status must be either 'accepted' or 'declined'." });
     }
 
-    try{
-        const result = await pool.query(`
-            UPDATE friendships
-            SET status = $1
-            WHERE id = $2 AND friend_id = $3 AND status = 'pending'
-            RETURNING *
-        `, [status, req.params.id, req.user.userId]);
-        if(result.rows.length === 0){
-            return res.status(404).json({ error: "No pending friend request found." });
-        }
-        res.json({ message: `Friend request ${status}`, result: result.rows[0] });
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+    const result = await pool.query(`
+        UPDATE friendships
+        SET status = $1
+        WHERE id = $2 AND friend_id = $3 AND status = 'pending'
+        RETURNING *
+    `, [status, req.params.id, req.user.userId]);
+    if(result.rows.length === 0){
+        return res.status(404).json({ error: "No pending friend request found." });
     }
+    res.json({ message: `Friend request ${status}`, result: result.rows[0] });
 });
 
 app.delete('/friendships/:id', verifySession, async (req, res) => {
-    try{
-        // Delete from the friendships table
-        // Where the friend of a user_id is targeted and deleted
-        const result = await pool.query(`
-            DELETE FROM friendships
-            WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)
-            RETURNING *
-        `, [req.user.userId, req.params.id]);
-        if(result.rows.length === 0){
-            return res.status(404).json({ error: "You are not following this user." });
-        }
-        res.json({ message: "Friend removed successfully", result: result.rows[0] });
-    }catch(err){
-        console.error(err);
-        res.status(500).json({ error: 'Something went wrong' });
+    // Delete from the friendships table
+    // Where the friend of a user_id is targeted and deleted
+    const result = await pool.query(`
+        DELETE FROM friendships
+        WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)
+        RETURNING *
+    `, [req.user.userId, req.params.id]);
+    if(result.rows.length === 0){
+        return res.status(404).json({ error: "You are not following this user." });
     }
+    res.json({ message: "Friend removed successfully", result: result.rows[0] });
 });
 
 // Middleware for invalid routes
 app.use((req, res) => {
     res.status(404).json({ error: 'Route not found' });
+});
+
+app.use((err, req, res, next) => {
+    console.error(err);
+    res.status(500).json({ error: "Something went wrong, please check back again later." });
 });
 
 // Only start the server when running "node index.js" directly,

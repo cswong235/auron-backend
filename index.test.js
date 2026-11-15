@@ -13,7 +13,7 @@ jest.mock("./supabaseClient", () => ({
 
 // Mock database connection and pool
 jest.mock("pg", () => {
-  const pool = { query: jest.fn() };
+  const pool = { query: jest.fn(), connect: jest.fn() };
   return { Pool: jest.fn(() => pool) };
 });
 
@@ -21,6 +21,7 @@ const app = require("./index");
 const { supabase } = require("./supabaseClient");
 const { Pool } = require("pg");
 const pool = new Pool();
+const client = { query: jest.fn(), release: jest.fn() };
 
 // Dummy data
 const USER_ID = "11111111-1111-1111-1111-111111111111";
@@ -43,6 +44,8 @@ const FRANKFURTER = {
 beforeEach(() => {
   // Reset all mocks, including any queued database results a test didn't use up
   jest.resetAllMocks();
+  pool.connect.mockResolvedValue(client);
+  client.query.mockResolvedValue({ rows: [] });
   // Nearly all routes call verifySession so mock the session as well
   supabase.auth.getUser.mockResolvedValue({
     data: { user: { id: USER_ID, email: EMAIL } },
@@ -104,6 +107,64 @@ test("POST /login refuses a wrong password", async () => {
   expect(res.body.error).toBe("Invalid login credentials");
 });
 
+// Setup
+
+test("POST /monthly-plans splits the allowance so the days add up to it exactly", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ rate: "1" }] });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: PLAN_ID }] });
+
+  const res = await request(app)
+    .post("/monthly-plans")
+    .set(AUTH)
+    .send({ allowance: 100, currency: "MYR", budget_mode: "auto", today: TODAY });
+  console.log("5. POST /monthly-plans splits the allowance so the days add up to it exactly:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(201);
+
+  const plan = client.query.mock.calls[1][1];
+  const days = client.query.mock.calls[2][1];
+  expect(plan[6]).toBe(3.57);
+  expect(days).toHaveLength(28 * 4);
+  expect(days[2]).toBe(TODAY);
+  expect(days[days.length - 2]).toBe("2026-11-30");
+
+  let totalCents = 0;
+  for (let i = 3; i < days.length; i += 4) {
+    totalCents += Math.round(plan[6] * 100) + Math.round(days[i] * 100);
+  }
+  expect(totalCents).toBe(10000);
+  expect(client.query).toHaveBeenLastCalledWith("COMMIT");
+});
+
+test("POST /monthly-plans in another currency adds up to the allowance in MYR exactly", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ rate: "0.31444" }] });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: PLAN_ID }] });
+
+  const res = await request(app)
+    .post("/monthly-plans")
+    .set(AUTH)
+    .send({ allowance: 500, currency: "SGD", budget_mode: "auto", today: TODAY });
+  console.log("6. POST /monthly-plans in another currency adds up to the allowance in MYR exactly:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(201);
+
+  const plan = client.query.mock.calls[1][1];
+  const days = client.query.mock.calls[2][1];
+  expect(plan[2]).toBe(500);
+  expect(plan[3]).toBe("SGD");
+  expect(plan[4]).toBe(1590.13);
+
+  let totalCents = 0;
+  for (let i = 3; i < days.length; i += 4) {
+    totalCents += Math.round(plan[6] * 100) + Math.round(days[i] * 100);
+  }
+  expect(totalCents).toBe(159013);
+});
+
 // Day display
 
 test("GET /daily-budgets returns the month's days with what's left of each", async () => {
@@ -115,7 +176,7 @@ test("GET /daily-budgets returns the month's days with what's left of each", asy
   });
 
   const res = await request(app).get("/daily-budgets?month=2026-11-01").set(AUTH);
-  console.log("5. GET /daily-budgets returns the month's days with what's left of each:", res.statusCode, res.body);
+  console.log("7. GET /daily-budgets returns the month's days with what's left of each:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   expect(res.body).toHaveLength(2);
@@ -125,7 +186,7 @@ test("GET /daily-budgets returns the month's days with what's left of each", asy
 
 test("GET /daily-budgets refuses a request with no month", async () => {
   const res = await request(app).get("/daily-budgets").set(AUTH);
-  console.log("6. GET /daily-budgets refuses a request with no month:", res.statusCode, res.body);
+  console.log("8. GET /daily-budgets refuses a request with no month:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(400);
   expect(pool.query).not.toHaveBeenCalled();
@@ -135,7 +196,7 @@ test("GET /daily-budgets/older skips months the user didn't set up", async () =>
   pool.query.mockResolvedValueOnce({ rows: [{ id: 1, date: "2026-08-31", remaining: "10.00" }] });
 
   const res = await request(app).get("/daily-budgets/older?before=2026-11-01").set(AUTH);
-  console.log("7. GET /daily-budgets/older skips months the user didn't set up:", res.statusCode, res.body);
+  console.log("9. GET /daily-budgets/older skips months the user didn't set up:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   expect(res.body[0].date).toBe("2026-08-31");
@@ -149,7 +210,7 @@ test("GET /expenses returns a day's expenses, leaving out deleted ones", async (
   pool.query.mockResolvedValueOnce({ rows: [{ id: 1, name: "Noodles", category_name: "Food", amount_myr: "10.00" }] });
 
   const res = await request(app).get("/expenses?day_id=7").set(AUTH);
-  console.log("8. GET /expenses returns a day's expenses, leaving out deleted ones:", res.statusCode, res.body);
+  console.log("10. GET /expenses returns a day's expenses, leaving out deleted ones:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   expect(res.body[0].name).toBe("Noodles");
@@ -159,42 +220,45 @@ test("GET /expenses returns a day's expenses, leaving out deleted ones", async (
 test("POST /expenses takes the amount off today's budget", async () => {
   pool.query
     .mockResolvedValueOnce({ rows: [{ rate: "1" }] }) // the MYR exchange rate
-    .mockResolvedValueOnce({ rows: [TODAY_ROW] }) // today's row
-    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Noodles" }] }) // the saved expense
-    .mockResolvedValueOnce({ rows: [] }); // the budget update
+    .mockResolvedValueOnce({ rows: [TODAY_ROW] }); // today's row
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Noodles" }] }); // the saved expense
 
   const res = await request(app)
     .post("/expenses")
     .set(AUTH)
     .send({ name: "Noodles", category_id: 1, amount: 10, currency: "MYR", deduction_option: "today" });
-  console.log("9. POST /expenses takes the amount off today's budget:", res.statusCode, res.body);
+  console.log("11. POST /expenses takes the amount off today's budget:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(201);
-  expect(pool.query.mock.calls[3][0]).toContain("spent_total = spent_total + $1");
-  expect(pool.query.mock.calls[3][1]).toEqual([10, PLAN_ID, TODAY]);
+  expect(client.query.mock.calls[2][0]).toContain("spent_total = spent_total + $1");
+  expect(client.query.mock.calls[2][1]).toEqual([10, PLAN_ID, TODAY]);
+  expect(client.query).toHaveBeenLastCalledWith("COMMIT");
 });
 
 test("POST /expenses can redistribute the cost over the rest of the month", async () => {
   pool.query
     .mockResolvedValueOnce({ rows: [{ rate: "1" }] })
-    .mockResolvedValueOnce({ rows: [TODAY_ROW] })
-    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Laptop stand" }] })
-    .mockResolvedValueOnce({ rows: [] });
+    .mockResolvedValueOnce({ rows: [TODAY_ROW] });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Laptop stand" }] });
 
   const res = await request(app)
     .post("/expenses")
     .set(AUTH)
     .send({ name: "Laptop stand", category_id: 4, amount: 100, currency: "MYR", deduction_option: "spread" });
-  console.log("10. POST /expenses can redistribute the cost over the rest of the month:", res.statusCode, res.body);
+  console.log("12. POST /expenses can redistribute the cost over the rest of the month:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(201);
   // RM100 over 28 days is RM3.57 each, with the 4 leftover cents going to the first 4 days
-  expect(pool.query.mock.calls[3][1]).toEqual([1, 3.57, TODAY, 4, PLAN_ID]);
+  expect(client.query.mock.calls[2][1]).toEqual([1, 3.57, TODAY, 4, PLAN_ID]);
 });
 
 test("POST /expenses refuses an expense with empty fields", async () => {
   const res = await request(app).post("/expenses").set(AUTH).send({ name: "", amount: 10 });
-  console.log("11. POST /expenses refuses an expense with empty fields:", res.statusCode, res.body);
+  console.log("13. POST /expenses refuses an expense with empty fields:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(400);
   expect(pool.query).not.toHaveBeenCalled();
@@ -205,7 +269,9 @@ test("PATCH /expenses/:id takes the old amount back off and applies the new one"
     .mockResolvedValueOnce({ rows: [{ rate: "1" }] })
     .mockResolvedValueOnce({
       rows: [{ amount_myr: "10.00", deduction_option: "today", plan_id: PLAN_ID, date: TODAY, is_today: true }],
-    }) // the expense as it was
+    }); // the expense as it was
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
     .mockResolvedValueOnce({ rows: [] }) // undo the old amount
     .mockResolvedValueOnce({ rows: [] }) // apply the new amount
     .mockResolvedValueOnce({ rows: [{ id: 1, name: "Noodles", input_amount: "15.00" }] }); // the updated expense
@@ -214,28 +280,64 @@ test("PATCH /expenses/:id takes the old amount back off and applies the new one"
     .patch("/expenses/1")
     .set(AUTH)
     .send({ name: "Noodles", category_id: 1, amount: 15, currency: "MYR", deduction_option: "today" });
-  console.log("12. PATCH /expenses/:id takes the old amount back off and applies the new one:", res.statusCode, res.body);
+  console.log("14. PATCH /expenses/:id takes the old amount back off and applies the new one:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
-  expect(pool.query.mock.calls[2][1]).toEqual([-10, PLAN_ID, TODAY]);
-  expect(pool.query.mock.calls[3][1]).toEqual([15, PLAN_ID, TODAY]);
+  expect(client.query.mock.calls[1][1]).toEqual([-10, PLAN_ID, TODAY]);
+  expect(client.query.mock.calls[2][1]).toEqual([15, PLAN_ID, TODAY]);
+  expect(client.query).toHaveBeenLastCalledWith("COMMIT");
+});
+
+test("PATCH /expenses/:id refuses a deduction option that isn't today or spread", async () => {
+  const res = await request(app)
+    .patch("/expenses/1")
+    .set(AUTH)
+    .send({ name: "Noodles", category_id: 1, amount: 15, currency: "MYR", deduction_option: "weekly" });
+  console.log("15. PATCH /expenses/:id refuses a deduction option that isn't today or spread:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(400);
+  expect(res.body.error).toBe("Deduction option must be either 'today' or 'spread'.");
+  expect(pool.query).not.toHaveBeenCalled();
+  expect(pool.connect).not.toHaveBeenCalled();
+});
+
+test("PATCH /expenses/:id undoes everything if saving the expense fails", async () => {
+  pool.query
+    .mockResolvedValueOnce({ rows: [{ rate: "1" }] })
+    .mockResolvedValueOnce({
+      rows: [{ amount_myr: "10.00", deduction_option: "today", plan_id: PLAN_ID, date: TODAY, is_today: true }],
+    });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockRejectedValueOnce(new Error("Database error"));
+
+  const res = await request(app)
+    .patch("/expenses/1")
+    .set(AUTH)
+    .send({ name: "Noodles", category_id: 1, amount: 15, currency: "MYR", deduction_option: "today" });
+  console.log("16. PATCH /expenses/:id undoes everything if saving the expense fails:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(500);
+  expect(client.query).toHaveBeenLastCalledWith("ROLLBACK");
+  expect(client.query).not.toHaveBeenCalledWith("COMMIT");
+  expect(client.release).toHaveBeenCalled();
 });
 
 test("DELETE /expenses/:id marks the expense as deleted and gives the money back", async () => {
-  pool.query
-    .mockResolvedValueOnce({
-      rows: [{ amount_myr: "10.00", deduction_option: "today", plan_id: PLAN_ID, date: TODAY, is_today: true }],
-    })
-    .mockResolvedValueOnce({ rows: [] }) // mark as deleted
-    .mockResolvedValueOnce({ rows: [] }); // give the money back
+  pool.query.mockResolvedValueOnce({
+    rows: [{ amount_myr: "10.00", deduction_option: "today", plan_id: PLAN_ID, date: TODAY, is_today: true }],
+  });
 
   const res = await request(app).delete("/expenses/1").set(AUTH);
-  console.log("13. DELETE /expenses/:id marks the expense as deleted and gives the money back:", res.statusCode, res.body);
+  console.log("17. DELETE /expenses/:id marks the expense as deleted and gives the money back:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   // A soft delete: the row stays and only gets marked
-  expect(pool.query.mock.calls[1][0]).toContain("SET deleted_at = NOW()");
-  expect(pool.query.mock.calls[2][1]).toEqual([-10, PLAN_ID, TODAY]);
+  expect(client.query.mock.calls[1][0]).toContain("SET deleted_at = NOW()");
+  expect(client.query.mock.calls[2][1]).toEqual([-10, PLAN_ID, TODAY]);
+  expect(client.query).toHaveBeenLastCalledWith("COMMIT");
 });
 
 test("DELETE /expenses/:id refuses an expense from a day that's over", async () => {
@@ -244,10 +346,11 @@ test("DELETE /expenses/:id refuses an expense from a day that's over", async () 
   });
 
   const res = await request(app).delete("/expenses/1").set(AUTH);
-  console.log("14. DELETE /expenses/:id refuses an expense from a day that's over:", res.statusCode, res.body);
+  console.log("18. DELETE /expenses/:id refuses an expense from a day that's over:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(403);
   expect(pool.query).toHaveBeenCalledTimes(1);
+  expect(pool.connect).not.toHaveBeenCalled();
 });
 
 // Income logging
@@ -255,38 +358,41 @@ test("DELETE /expenses/:id refuses an expense from a day that's over", async () 
 test("POST /incomes adds the amount to today's budget", async () => {
   pool.query
     .mockResolvedValueOnce({ rows: [{ rate: "1" }] })
-    .mockResolvedValueOnce({ rows: [TODAY_ROW] })
-    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Freelance" }] })
-    .mockResolvedValueOnce({ rows: [] });
+    .mockResolvedValueOnce({ rows: [TODAY_ROW] });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Freelance" }] });
 
   const res = await request(app)
     .post("/incomes")
     .set(AUTH)
     .send({ name: "Freelance", category_id: 9, amount: 100, currency: "MYR", distribution: "today" });
-  console.log("15. POST /incomes adds the amount to today's budget:", res.statusCode, res.body);
+  console.log("19. POST /incomes adds the amount to today's budget:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(201);
-  expect(pool.query.mock.calls[2][0]).toContain("INSERT INTO incomes");
-  expect(pool.query.mock.calls[3][0]).toContain("adjustment_total = adjustment_total + $1");
-  expect(pool.query.mock.calls[3][1]).toEqual([100, PLAN_ID, TODAY]);
+  expect(client.query.mock.calls[1][0]).toContain("INSERT INTO incomes");
+  expect(client.query.mock.calls[2][0]).toContain("adjustment_total = adjustment_total + $1");
+  expect(client.query.mock.calls[2][1]).toEqual([100, PLAN_ID, TODAY]);
+  expect(client.query).toHaveBeenLastCalledWith("COMMIT");
 });
 
 test("POST /incomes can distribute the amount over the rest of the month", async () => {
   pool.query
     .mockResolvedValueOnce({ rows: [{ rate: "1" }] })
-    .mockResolvedValueOnce({ rows: [TODAY_ROW] })
-    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Freelance" }] })
-    .mockResolvedValueOnce({ rows: [] });
+    .mockResolvedValueOnce({ rows: [TODAY_ROW] });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Freelance" }] });
 
   const res = await request(app)
     .post("/incomes")
     .set(AUTH)
     .send({ name: "Freelance", category_id: 9, amount: 100, currency: "MYR", distribution: "spread" });
-  console.log("16. POST /incomes can distribute the amount over the rest of the month:", res.statusCode, res.body);
+  console.log("20. POST /incomes can distribute the amount over the rest of the month:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(201);
   // A direction of -1 adds each day's share on instead of taking it off
-  expect(pool.query.mock.calls[3][1]).toEqual([-1, 3.57, TODAY, 4, PLAN_ID]);
+  expect(client.query.mock.calls[2][1]).toEqual([-1, 3.57, TODAY, 4, PLAN_ID]);
 });
 
 test("POST /incomes refuses to distribute on the last day of the month", async () => {
@@ -298,17 +404,30 @@ test("POST /incomes refuses to distribute on the last day of the month", async (
     .post("/incomes")
     .set(AUTH)
     .send({ name: "Freelance", category_id: 9, amount: 100, currency: "MYR", distribution: "spread" });
-  console.log("17. POST /incomes refuses to distribute on the last day of the month:", res.statusCode, res.body);
+  console.log("21. POST /incomes refuses to distribute on the last day of the month:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(400);
   expect(pool.query).toHaveBeenCalledTimes(2);
+  expect(pool.connect).not.toHaveBeenCalled();
 });
 
 test("POST /incomes refuses an income with empty fields", async () => {
   const res = await request(app).post("/incomes").set(AUTH).send({ name: "Freelance" });
-  console.log("18. POST /incomes refuses an income with empty fields:", res.statusCode, res.body);
+  console.log("22. POST /incomes refuses an income with empty fields:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(400);
+  expect(pool.query).not.toHaveBeenCalled();
+});
+
+test("POST /incomes refuses a distribution that isn't today or spread", async () => {
+  const res = await request(app)
+    .post("/incomes")
+    .set(AUTH)
+    .send({ name: "Freelance", category_id: 9, amount: 100, currency: "MYR", distribution: "wishlist" });
+  console.log("23. POST /incomes refuses a distribution that isn't today or spread:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(400);
+  expect(res.body.error).toBe("Distribution must be either 'today' or 'spread'.");
   expect(pool.query).not.toHaveBeenCalled();
 });
 
@@ -317,23 +436,24 @@ test("POST /incomes refuses an income with empty fields", async () => {
 test("POST /expenses in another currency keeps the original amount and saves it in MYR", async () => {
   pool.query
     .mockResolvedValueOnce({ rows: [{ rate: "0.31444" }] }) // 1 MYR buys S$0.31444
-    .mockResolvedValueOnce({ rows: [TODAY_ROW] })
-    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Kaya toast" }] })
-    .mockResolvedValueOnce({ rows: [] });
+    .mockResolvedValueOnce({ rows: [TODAY_ROW] });
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ id: 1, name: "Kaya toast" }] });
 
   const res = await request(app)
     .post("/expenses")
     .set(AUTH)
     .send({ name: "Kaya toast", category_id: 1, amount: 10, currency: "SGD", deduction_option: "today" });
-  console.log("19. POST /expenses in another currency keeps the original amount and saves it in MYR:", res.statusCode, res.body);
+  console.log("24. POST /expenses in another currency keeps the original amount and saves it in MYR:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(201);
   // S$10 / 0.31444 = RM31.80, while the original S$10 is kept too
-  const saved = pool.query.mock.calls[2][1];
+  const saved = client.query.mock.calls[1][1];
   expect(saved[5]).toBe(10);
   expect(saved[6]).toBe("SGD");
   expect(saved[7]).toBe(31.8);
-  expect(pool.query.mock.calls[3][1]).toEqual([31.8, PLAN_ID, TODAY]);
+  expect(client.query.mock.calls[2][1]).toEqual([31.8, PLAN_ID, TODAY]);
 });
 
 test("POST /expenses refuses a currency that has no rate yet", async () => {
@@ -343,7 +463,7 @@ test("POST /expenses refuses a currency that has no rate yet", async () => {
     .post("/expenses")
     .set(AUTH)
     .send({ name: "Pad thai", category_id: 1, amount: 50, currency: "THB", deduction_option: "today" });
-  console.log("20. POST /expenses refuses a currency that has no rate yet:", res.statusCode, res.body);
+  console.log("25. POST /expenses refuses a currency that has no rate yet:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(400);
   expect(res.body.error).toBe("There's no exchange rate for THB yet.");
@@ -357,7 +477,7 @@ test("GET /exchange-rates fetches the latest rates from Frankfurter the first ti
     .mockResolvedValueOnce({ rows: [{ currency: "SGD", rate: "0.31444000", rate_date: "2026-11-06" }] });
 
   const res = await request(app).get("/exchange-rates").set(AUTH);
-  console.log("21. GET /exchange-rates fetches the latest rates from Frankfurter the first time each day:", res.statusCode, res.body);
+  console.log("26. GET /exchange-rates fetches the latest rates from Frankfurter the first time each day:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -375,7 +495,7 @@ test("GET /exchange-rates doesn't fetch again later in the same day", async () =
     .mockResolvedValueOnce({ rows: [{ currency: "SGD", rate: "0.31444000", rate_date: "2026-11-06" }] });
 
   const res = await request(app).get("/exchange-rates").set(AUTH);
-  console.log("22. GET /exchange-rates doesn't fetch again later in the same day:", res.statusCode, res.body);
+  console.log("27. GET /exchange-rates doesn't fetch again later in the same day:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   expect(global.fetch).not.toHaveBeenCalled();
@@ -389,7 +509,7 @@ test("GET /exchange-rates still sends the old rates when Frankfurter can't be re
     .mockResolvedValueOnce({ rows: [{ currency: "SGD", rate: "0.31000000", rate_date: "2026-11-05" }] });
 
   const res = await request(app).get("/exchange-rates").set(AUTH);
-  console.log("23. GET /exchange-rates still sends the old rates when Frankfurter can't be reached:", res.statusCode, res.body);
+  console.log("28. GET /exchange-rates still sends the old rates when Frankfurter can't be reached:", res.statusCode, res.body);
 
   expect(res.statusCode).toBe(200);
   expect(res.body[0].rate).toBe("0.31000000");

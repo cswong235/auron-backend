@@ -145,7 +145,7 @@
   "today": "2026-11-10"
 }</pre>
     <p><code>budget_mode</code> is <code>"auto"</code> to split the allowance evenly, or <code>"manual"</code> to use <code>daily_amount</code>, which is only needed for manual. Returns <code>201</code> with <code>{ message, result }</code>.</p>
-    <p>Returns <code>400</code> if a field is empty, the allowance is invalid, the manual daily budget adds up to more than the allowance, or there's no exchange rate for the currency.</p>
+    <p>Returns <code>400</code> if a field is empty, the allowance is invalid, <code>budget_mode</code> isn't <code>"auto"</code> or <code>"manual"</code>, the manual daily budget adds up to more than the allowance, or there's no exchange rate for the currency.</p>
   </div>
 
   <h2>Daily budgets</h2>
@@ -192,6 +192,7 @@
 
   <h2>Expenses</h2>
   <p>Expenses are logged on today, in your timezone. They can only be edited or deleted on the same day.</p>
+  <p>Each change to an expense or income, and each new plan, is saved in one transaction. If any step fails, none of it is saved and the budget stays as it was.</p>
 
   <div class="route">
     <h3><span class="method get">GET</span>/expenses <span class="auth">🔒 Requires login</span></h3>
@@ -226,7 +227,7 @@
   "deduction_option": "today"
 }</pre>
     <p><code>deduction_option</code> is <code>"today"</code> to take it off today's budget, or <code>"spread"</code> to take an even share off today and every day left in the month. Returns <code>201</code> with <code>{ message, result }</code>.</p>
-    <p>Returns <code>400</code> if a field is empty, the amount is invalid, there's no exchange rate for the currency, there's no budget for today, or <code>"spread"</code> is picked on the last day of the month.</p>
+    <p>Returns <code>400</code> if a field is empty, the amount is invalid, <code>deduction_option</code> isn't <code>"today"</code> or <code>"spread"</code>, there's no exchange rate for the currency, there's no budget for today, or <code>"spread"</code> is picked on the last day of the month.</p>
   </div>
 
   <div class="route">
@@ -255,7 +256,7 @@
   "distribution": "spread"
 }</pre>
     <p><code>distribution</code> is <code>"today"</code> to add it to today's budget, or <code>"spread"</code> to add an even share to today and every day left in the month. Returns <code>201</code> with <code>{ message, result }</code>.</p>
-    <p>Returns <code>400</code> if a field is empty, the amount is invalid, there's no exchange rate for the currency, there's no budget for today, or <code>"spread"</code> is picked on the last day of the month.</p>
+    <p>Returns <code>400</code> if a field is empty, the amount is invalid, <code>distribution</code> isn't <code>"today"</code> or <code>"spread"</code>, there's no exchange rate for the currency, there's no budget for today, or <code>"spread"</code> is picked on the last day of the month.</p>
   </div>
 
   <h2>Exchange rates</h2>
