@@ -6,6 +6,7 @@ const { Pool } = require('pg');
 require('dotenv').config();
 const cors = require('cors');
 const { supabase } = require('./supabaseClient');
+const { askGroq } = require('./groq');
 
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -111,6 +112,148 @@ app.patch('/settings', verifySession, async (req, res) => {
         RETURNING *
     `, [default_currency, req.user.userId]);
     res.json({ message: "Settings updated", result: result.rows[0] });
+});
+
+app.get('/ai-consent', verifySession, async (req, res) => {
+    const result = await pool.query(`
+        SELECT ai_consent_at FROM users
+        WHERE id = $1
+    `, [req.user.userId]);
+    res.json({ ai_consent_at: result.rows[0].ai_consent_at });
+});
+
+app.post('/ai-consent', verifySession, async (req, res) => {
+    const result = await pool.query(`
+        UPDATE users
+        SET ai_consent_at = NOW(), updated_at = NOW()
+        WHERE id = $1
+        RETURNING ai_consent_at
+    `, [req.user.userId]);
+    res.json({ ai_consent_at: result.rows[0].ai_consent_at });
+});
+
+app.get('/ai-insights', verifySession, async (req, res) => {
+    const { period, from, to } = req.query;
+    if(period !== 'week' && period !== 'month'){
+        return res.status(400).json({ error: "Period must be either 'week' or 'month'." });
+    }
+    if(!from || !to){
+        return res.status(400).json({ error: "Date range is missing." });
+    }
+
+    const result = await pool.query(`
+        SELECT id, period, to_char(period_start, 'YYYY-MM-DD') AS period_start, content, created_at
+        FROM ai_insights
+        WHERE user_id = $1 AND period = $2 AND period_start BETWEEN $3 AND $4
+        ORDER BY period_start DESC
+    `, [req.user.userId, period, from, to]);
+    res.json(result.rows);
+});
+
+app.post('/ai-insights', verifySession, async (req, res) => {
+    // Destructures request body to get the selected period (weekly or monthly), and the start and end dates
+    const { period, start, end } = req.body;
+    if(period !== 'week' && period !== 'month'){
+        return res.status(400).json({ error: "Period must be either 'week' or 'month'." });
+    }
+    if(!start || !end){
+        return res.status(400).json({ error: "Date range is missing." });
+    }
+
+    // Checks if the user has already consented to AI usage
+    const userResult = await pool.query(`
+        SELECT ai_consent_at FROM users
+        WHERE id = $1
+    `, [req.user.userId]);
+    if(userResult.rows[0].ai_consent_at === null){
+        return res.status(403).json({ error: "Please allow AI insights first." });
+    }
+
+    // Selects the total amount of money spent per day, each day's budget + adjustments,
+    // and each day's spendings between the start and end dates
+    const daysResult = await pool.query(`
+        SELECT to_char(d.date, 'YYYY-MM-DD') AS date, d.spent_total,
+            p.daily_amount + d.adjustment_total AS budget,
+            p.daily_amount + d.adjustment_total - d.spent_total AS remaining
+        FROM daily_budgets d
+        JOIN monthly_plans p ON d.plan_id = p.id
+        WHERE d.user_id = $1 AND d.date BETWEEN $2 AND $3
+        ORDER BY d.date
+    `, [req.user.userId, start, end]);
+    if(daysResult.rows.length === 0){
+        return res.status(400).json({ error: "There's no budget data for this period yet." });
+    }
+
+    // Fetches different types of expenses and their amounts for each day
+    // between the start and end dates
+    const expensesResult = await pool.query(`
+        SELECT to_char(d.date, 'YYYY-MM-DD') AS date, c.name AS category, e.name, e.amount_myr
+        FROM expenses e
+        JOIN daily_budgets d ON e.day_id = d.id
+        JOIN categories c ON e.category_id = c.id
+        WHERE e.user_id = $1 AND e.deleted_at IS NULL AND d.date BETWEEN $2 AND $3
+        ORDER BY d.date
+        LIMIT 200
+    `, [req.user.userId, start, end]);
+
+    // Prepare the data to give to Groq
+    // First state the period and start and end date
+    let question = `Period: ${period} from ${start} to ${end}\n\nDaily budgets:\n`;
+    // States each day's budget, how much money that was spent for each day and how much money was left
+    for(const day of daysResult.rows){
+        question += `${day.date}: budget ${day.budget}, spent ${day.spent_total}, remaining ${day.remaining}\n`;
+    }
+    // States expenses (if any), including dates, categories, names and the amount spent
+    question += "\nExpenses:\n";
+    if(expensesResult.rows.length === 0){
+        question += "No expenses logged.\n";
+    }
+    for(const expense of expensesResult.rows){
+        question += `${expense.date}, ${expense.category}, ${expense.name}, ${expense.amount_myr}\n`;
+    }
+
+    const systemPrompt =
+        "You are a friendly budgeting coach for a student who uses a daily budget app. " +
+        "All amounts are in MYR. Base every point on the data you are given. " +
+        "Reply with JSON only, no other text, in this exact shape: " +
+        '{"good_progress": ["..."], "criticism": ["..."], "what_to_improve": ["..."]}. ' +
+        "Give 1 to 3 items in each list. Each item is one short sentence.";
+
+    // Used to lock Groq's responses to be in a JSON format
+    const responseFormat = {
+        type: "json_schema",
+        json_schema: {
+            name: "spending_insight",
+            strict: true,
+            schema: {
+                type: "object",
+                properties: {
+                    good_progress: { type: "array", items: { type: "string" } },
+                    criticism: { type: "array", items: { type: "string" } },
+                    what_to_improve: { type: "array", items: { type: "string" } }
+                },
+                required: ["good_progress", "criticism", "what_to_improve"],
+                additionalProperties: false
+            }
+        }
+    };
+
+    // Asks Groq and verifies if the output is exactly in the JSON format requested
+    const reply = await askGroq(systemPrompt, question, responseFormat);
+    const content = JSON.parse(reply);
+    if(!Array.isArray(content.good_progress) || !Array.isArray(content.criticism) || !Array.isArray(content.what_to_improve)){
+        throw new Error("Groq's reply was not in the expected format.");
+    }
+
+    // Inserts the generated insight into the database
+    const result = await pool.query(`
+        INSERT INTO ai_insights (user_id, period, period_start, content)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id, period, period_start)
+        DO UPDATE SET content = EXCLUDED.content, created_at = NOW()
+        RETURNING id, period, to_char(period_start, 'YYYY-MM-DD') AS period_start, content, created_at
+    `, [req.user.userId, period, start, content]);
+    res.status(201).json(result.rows[0]);
 });
 
 // Get the user's plan for a month, e.g. /monthly-plans/current?month=2026-10-01
@@ -755,6 +898,9 @@ app.use((req, res) => {
 
 app.use((err, req, res, next) => {
     console.error(err);
+    if(err.status){
+        return res.status(err.status).json({ error: err.message });
+    }
     res.status(500).json({ error: "Something went wrong, please check back again later." });
 });
 

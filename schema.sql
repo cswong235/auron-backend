@@ -188,10 +188,12 @@ CREATE TABLE IF NOT EXISTS ai_insights(
     id SERIAL PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     period VARCHAR(10) NOT NULL,
+    period_start DATE NOT NULL,
     content JSONB NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT chk_insight_period CHECK (period IN ('week', 'month'))
+    CONSTRAINT chk_insight_period CHECK (period IN ('week', 'month')),
+    CONSTRAINT unique_user_insight UNIQUE (user_id, period, period_start)
 );
 
 CREATE TABLE IF NOT EXISTS notifications(

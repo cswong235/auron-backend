@@ -17,8 +17,11 @@ jest.mock("pg", () => {
   return { Pool: jest.fn(() => pool) };
 });
 
+jest.mock("./groq", () => ({ askGroq: jest.fn() }));
+
 const app = require("./index");
 const { supabase } = require("./supabaseClient");
+const { askGroq } = require("./groq");
 const { Pool } = require("pg");
 const pool = new Pool();
 const client = { query: jest.fn(), release: jest.fn() };
@@ -513,4 +516,138 @@ test("GET /exchange-rates still sends the old rates when Frankfurter can't be re
 
   expect(res.statusCode).toBe(200);
   expect(res.body[0].rate).toBe("0.31000000");
+});
+
+// AI insights
+
+const INSIGHT_CONTENT = {
+  good_progress: ["You stayed under budget on 5 of 7 days."],
+  criticism: ["Food took up most of your spending."],
+  what_to_improve: ["Cook at home twice this week."],
+};
+const WEEK = { period: "week", start: "2026-11-01", end: "2026-11-07" };
+
+test("GET /ai-consent returns null when the user hasn't agreed yet", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ ai_consent_at: null }] });
+
+  const res = await request(app).get("/ai-consent").set(AUTH);
+  console.log("29. GET /ai-consent returns null when the user hasn't agreed yet:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(200);
+  expect(res.body.ai_consent_at).toBe(null);
+  expect(pool.query.mock.calls[0][1]).toEqual([USER_ID]);
+});
+
+test("POST /ai-consent saves the time the user agreed", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z" }] });
+
+  const res = await request(app).post("/ai-consent").set(AUTH);
+  console.log("30. POST /ai-consent saves the time the user agreed:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(200);
+  expect(res.body.ai_consent_at).toBe("2026-11-03T10:00:00.000Z");
+  expect(pool.query.mock.calls[0][0]).toContain("SET ai_consent_at = NOW()");
+  expect(pool.query.mock.calls[0][1]).toEqual([USER_ID]);
+});
+
+test("GET /ai-insights returns the saved insights between two dates", async () => {
+  pool.query.mockResolvedValueOnce({
+    rows: [{ id: 1, period: "week", period_start: "2026-11-01", content: INSIGHT_CONTENT }],
+  });
+
+  const res = await request(app).get("/ai-insights?period=week&from=2026-10-11&to=2026-11-01").set(AUTH);
+  console.log("31. GET /ai-insights returns the saved insights between two dates:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(200);
+  expect(res.body[0].content.criticism).toEqual(INSIGHT_CONTENT.criticism);
+  expect(pool.query.mock.calls[0][0]).toContain("period_start BETWEEN $3 AND $4");
+  expect(pool.query.mock.calls[0][1]).toEqual([USER_ID, "week", "2026-10-11", "2026-11-01"]);
+});
+
+test("GET /ai-insights refuses a period that isn't week or month", async () => {
+  const res = await request(app).get("/ai-insights?period=year&from=2026-01-01&to=2026-11-01").set(AUTH);
+  console.log("32. GET /ai-insights refuses a period that isn't week or month:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(400);
+  expect(res.body.error).toBe("Period must be either 'week' or 'month'.");
+  expect(pool.query).not.toHaveBeenCalled();
+});
+
+test("POST /ai-insights asks Groq and saves its insight for the period", async () => {
+  pool.query
+    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z" }] })
+    .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", budget: "30.00", spent_total: "12.50", remaining: "17.50" }] })
+    .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", category: "Food", name: "Nasi lemak", amount_myr: "12.50" }] })
+    .mockResolvedValueOnce({ rows: [{ id: 1, period: "week", period_start: "2026-11-01", content: INSIGHT_CONTENT }] });
+  askGroq.mockResolvedValueOnce(JSON.stringify(INSIGHT_CONTENT));
+
+  const res = await request(app).post("/ai-insights").set(AUTH).send(WEEK);
+  console.log("33. POST /ai-insights asks Groq and saves its insight for the period:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(201);
+  expect(res.body.content.good_progress).toEqual(INSIGHT_CONTENT.good_progress);
+
+  const question = askGroq.mock.calls[0][1];
+  const responseFormat = askGroq.mock.calls[0][2];
+  expect(question).toContain("2026-11-01: budget 30.00, spent 12.50, remaining 17.50");
+  expect(question).toContain("2026-11-01, Food, Nasi lemak, 12.50");
+  expect(responseFormat.json_schema.strict).toBe(true);
+
+  expect(pool.query.mock.calls[3][0]).toContain("ON CONFLICT (user_id, period, period_start)");
+  expect(pool.query.mock.calls[3][1]).toEqual([USER_ID, "week", "2026-11-01", INSIGHT_CONTENT]);
+});
+
+test("POST /ai-insights refuses a user who hasn't agreed to AI insights", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ ai_consent_at: null }] });
+
+  const res = await request(app).post("/ai-insights").set(AUTH).send(WEEK);
+  console.log("34. POST /ai-insights refuses a user who hasn't agreed to AI insights:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(403);
+  expect(res.body.error).toBe("Please allow AI insights first.");
+  expect(askGroq).not.toHaveBeenCalled();
+});
+
+test("POST /ai-insights refuses a period with no budget data", async () => {
+  pool.query
+    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z" }] })
+    .mockResolvedValueOnce({ rows: [] });
+
+  const res = await request(app).post("/ai-insights").set(AUTH).send(WEEK);
+  console.log("35. POST /ai-insights refuses a period with no budget data:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(400);
+  expect(res.body.error).toBe("There's no budget data for this period yet.");
+  expect(askGroq).not.toHaveBeenCalled();
+});
+
+test("POST /ai-insights passes on Groq's message when there are too many requests", async () => {
+  pool.query
+    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z" }] })
+    .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", budget: "30.00", spent_total: "0.00", remaining: "30.00" }] })
+    .mockResolvedValueOnce({ rows: [] });
+  const tooMany = new Error("Too many requests. Wait a minute and try again.");
+  tooMany.status = 429;
+  askGroq.mockRejectedValueOnce(tooMany);
+
+  const res = await request(app).post("/ai-insights").set(AUTH).send(WEEK);
+  console.log("36. POST /ai-insights passes on Groq's message when there are too many requests:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(429);
+  expect(res.body.error).toBe("Too many requests. Wait a minute and try again.");
+  expect(pool.query).toHaveBeenCalledTimes(3);
+});
+
+test("POST /ai-insights doesn't save a reply that isn't in the expected shape", async () => {
+  pool.query
+    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z" }] })
+    .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", budget: "30.00", spent_total: "0.00", remaining: "30.00" }] })
+    .mockResolvedValueOnce({ rows: [] });
+  askGroq.mockResolvedValueOnce(JSON.stringify({ good_progress: "One long paragraph instead of a list" }));
+
+  const res = await request(app).post("/ai-insights").set(AUTH).send(WEEK);
+  console.log("37. POST /ai-insights doesn't save a reply that isn't in the expected shape:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(500);
+  expect(pool.query).toHaveBeenCalledTimes(3);
 });
