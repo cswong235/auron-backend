@@ -88,11 +88,17 @@ app.get('/profile', verifySession, async (req, res) => {
     res.json(result.rows[0]);
 });
 
-// Get the user's settings
+// The currencies the user can pick, the same list as the frontend
+const CURRENCIES = ['MYR', 'SGD', 'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'AUD', 'IDR', 'THB'];
+
+// Get the user's settings, plus the rate of their currency so the frontend can show amounts in it
+// 1 MYR = rate units of the user's currency
 app.get('/settings', verifySession, async (req, res) => {
     const result = await pool.query(`
-        SELECT * FROM user_settings
-        WHERE user_id = $1
+        SELECT s.*, r.rate
+        FROM user_settings s
+        LEFT JOIN exchange_rates r ON r.currency = s.default_currency
+        WHERE s.user_id = $1
     `, [req.user.userId]);
     res.json(result.rows[0]);
 });
@@ -101,7 +107,8 @@ app.get('/settings', verifySession, async (req, res) => {
 // TODO: This only sets the user currency for now, need to add the rest of the settings
 app.patch('/settings', verifySession, async (req, res) => {
     const { default_currency } = req.body;
-    if(!default_currency || default_currency.length !== 3){
+    // Only accept the currencies Auron supports
+    if(!CURRENCIES.includes(default_currency)){
         return res.status(400).json({ error: "Invalid currency." });
     }
 
@@ -112,6 +119,41 @@ app.patch('/settings', verifySession, async (req, res) => {
         RETURNING *
     `, [default_currency, req.user.userId]);
     res.json({ message: "Settings updated", result: result.rows[0] });
+});
+
+// Reset the user's account back to a brand new user
+app.post('/reset', verifySession, async (req, res) => {
+    const client = await pool.connect();
+    try{
+        await client.query('BEGIN');
+
+        // Deleting the plans also deletes their daily budgets,
+        // and those delete their expenses and incomes, because of ON DELETE CASCADE
+        await client.query(`
+            DELETE FROM monthly_plans
+            WHERE user_id = $1
+        `, [req.user.userId]);
+
+        await client.query(`
+            DELETE FROM ai_insights
+            WHERE user_id = $1
+        `, [req.user.userId]);
+
+        await client.query(`
+            UPDATE users
+            SET current_streak = 0, highest_streak = 0, updated_at = NOW()
+            WHERE id = $1
+        `, [req.user.userId]);
+
+        await client.query('COMMIT');
+        res.json({ message: "Account reset" });
+    }catch(err){
+        // Undo everything if any step fails
+        await client.query('ROLLBACK');
+        throw err;
+    }finally{
+        client.release();
+    }
 });
 
 app.get('/ai-consent', verifySession, async (req, res) => {

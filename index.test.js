@@ -518,6 +518,68 @@ test("GET /exchange-rates still sends the old rates when Frankfurter can't be re
   expect(res.body[0].rate).toBe("0.31000000");
 });
 
+// Settings
+
+test("GET /settings sends the rate of the user's currency", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ user_id: USER_ID, default_currency: "USD", rate: "0.24606" }] });
+
+  const res = await request(app).get("/settings").set(AUTH);
+  console.log("38. GET /settings sends the rate of the user's currency:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(200);
+  expect(res.body.default_currency).toBe("USD");
+  expect(res.body.rate).toBe("0.24606");
+  expect(pool.query.mock.calls[0][0]).toContain("LEFT JOIN exchange_rates");
+});
+
+test("PATCH /settings saves a supported currency", async () => {
+  pool.query.mockResolvedValueOnce({ rows: [{ user_id: USER_ID, default_currency: "SGD" }] });
+
+  const res = await request(app).patch("/settings").set(AUTH).send({ default_currency: "SGD" });
+  console.log("39. PATCH /settings saves a supported currency:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(200);
+  expect(pool.query.mock.calls[0][1]).toEqual(["SGD", USER_ID]);
+});
+
+test("PATCH /settings refuses a currency Auron doesn't support", async () => {
+  const res = await request(app).patch("/settings").set(AUTH).send({ default_currency: "ABC" });
+  console.log("40. PATCH /settings refuses a currency Auron doesn't support:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(400);
+  expect(res.body.error).toBe("Invalid currency.");
+  expect(pool.query).not.toHaveBeenCalled();
+});
+
+test("POST /reset clears the plans and insights and resets the streaks", async () => {
+  const res = await request(app).post("/reset").set(AUTH);
+  console.log("41. POST /reset clears the plans and insights and resets the streaks:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(200);
+  expect(client.query.mock.calls[0][0]).toBe("BEGIN");
+  expect(client.query.mock.calls[1][0]).toContain("DELETE FROM monthly_plans");
+  expect(client.query.mock.calls[2][0]).toContain("DELETE FROM ai_insights");
+  expect(client.query.mock.calls[3][0]).toContain("current_streak = 0, highest_streak = 0");
+  expect(client.query.mock.calls[1][1]).toEqual([USER_ID]);
+  expect(client.query).toHaveBeenLastCalledWith("COMMIT");
+  expect(client.release).toHaveBeenCalled();
+});
+
+test("POST /reset undoes everything if a step fails", async () => {
+  client.query
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockRejectedValueOnce(new Error("Database error"));
+
+  const res = await request(app).post("/reset").set(AUTH);
+  console.log("42. POST /reset undoes everything if a step fails:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(500);
+  expect(client.query).toHaveBeenLastCalledWith("ROLLBACK");
+  expect(client.query).not.toHaveBeenCalledWith("COMMIT");
+  expect(client.release).toHaveBeenCalled();
+});
+
 // AI insights
 
 const INSIGHT_CONTENT = {
