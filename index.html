@@ -91,16 +91,17 @@
 
   <div class="route">
     <h3><span class="method get">GET</span>/settings <span class="auth">🔒 Requires login</span></h3>
-    <p>Returns your settings.</p>
+    <p>Returns your settings, plus the <code>rate</code> of your default currency (1 MYR = <code>rate</code> units), so amounts can be shown in your currency with <code>amount_myr * rate</code>.</p>
     <pre>{
   "user_id": "...",
   "default_deduction": "today",
   "monthly_setup": "always_prompt",
   "default_overspend": "next_day",
   "default_income": "today",
-  "default_currency": "MYR",
+  "default_currency": "USD",
   "timezone": "Asia/Kuala_Lumpur",
-  "updated_at": "..."
+  "updated_at": "...",
+  "rate": "0.24606000"
 }</pre>
   </div>
 
@@ -108,7 +109,18 @@
     <h3><span class="method patch">PATCH</span>/settings <span class="auth">🔒 Requires login</span></h3>
     <p>Changes your default currency.</p>
     <pre>{ "default_currency": "SGD" }</pre>
-    <p>Returns <code>{ message, result }</code>. Returns <code>400</code> if the currency isn't a 3 letter code.</p>
+    <p>Returns <code>{ message, result }</code>. Returns <code>400</code> if the currency isn't one of <code>MYR</code>, <code>SGD</code>, <code>USD</code>, <code>EUR</code>, <code>GBP</code>, <code>JPY</code>, <code>CNY</code>, <code>AUD</code>, <code>IDR</code> or <code>THB</code>.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/reset <span class="auth">🔒 Requires login</span></h3>
+    <p>Resets your account back to a brand new user. No body is needed. It deletes:</p>
+    <ul>
+      <li>every monthly plan, along with its daily budgets, expenses and incomes</li>
+      <li>every AI insight</li>
+    </ul>
+    <p>It also sets <code>current_streak</code> and <code>highest_streak</code> back to 0. Your account, settings, AI consent, wishlist and friends are kept. Afterwards, <code>GET /monthly-plans/previous</code> returns <code>null</code>, so the setup runs again as a new user.</p>
+    <p>Returns <code>{ "message": "Account reset" }</code>. Everything is done in one transaction, so if any step fails, nothing is deleted.</p>
   </div>
 
   <h2>Monthly plans</h2>
@@ -268,6 +280,53 @@
     <p>The first request of the day fetches the latest rates from the <a href="https://frankfurter.dev" style="color: #7fc1f0;">Frankfurter API</a>. If Frankfurter can't be reached, the last saved rates are returned instead.</p>
   </div>
 
+  <h2>AI insights</h2>
+  <p>Insights are written by <a href="https://groq.com" style="color: #7fc1f0;">Groq</a> from your spending for one week or one month. Weeks are 7 day blocks counted from the 1st, so Week 5 is the 29th to the end of the month. You have to allow AI insights once before any can be made.</p>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/ai-consent <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns when you allowed AI insights, or <code>null</code> if you haven't yet.</p>
+    <pre>{ "ai_consent_at": null }</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/ai-consent <span class="auth">🔒 Requires login</span></h3>
+    <p>Allows AI insights. No body is needed.</p>
+    <pre>{ "ai_consent_at": "2026-11-03T10:00:00.000Z" }</pre>
+  </div>
+
+  <div class="route">
+    <h3><span class="method get">GET</span>/ai-insights <span class="auth">🔒 Requires login</span></h3>
+    <p>Returns your saved insights for a period whose start date is between <code>from</code> and <code>to</code>, newest first.</p>
+    <table>
+      <tr><th>Query</th><th>Description</th></tr>
+      <tr><td><code>period</code></td><td>Required. <code>week</code> or <code>month</code>.</td></tr>
+      <tr><td><code>from</code></td><td>Required. The earliest start date to include.</td></tr>
+      <tr><td><code>to</code></td><td>Required. The latest start date to include.</td></tr>
+    </table>
+    <p>Example: <code>/ai-insights?period=week&amp;from=2026-10-08&amp;to=2026-11-01</code></p>
+    <pre>[{
+  "id": 1,
+  "period": "week",
+  "period_start": "2026-11-01",
+  "content": {
+    "good_progress": ["You stayed under budget on 5 of 7 days."],
+    "criticism": ["Food took up most of your spending."],
+    "what_to_improve": ["Cook at home twice this week."]
+  },
+  "created_at": "..."
+}]</pre>
+    <p>Returns <code>400</code> if <code>period</code> isn't <code>week</code> or <code>month</code>, or <code>from</code> or <code>to</code> is missing.</p>
+  </div>
+
+  <div class="route">
+    <h3><span class="method post">POST</span>/ai-insights <span class="auth">🔒 Requires login</span></h3>
+    <p>Sends a period's daily budgets and expenses to Groq and saves the insight it writes. The amounts are sent in your default currency, and Groq is told which currency they're in. Making an insight again for the same period replaces the old one.</p>
+    <pre>{ "period": "week", "start": "2026-11-01", "end": "2026-11-07" }</pre>
+    <p>Returns <code>201</code> with the saved insight, in the same shape as <code>GET /ai-insights</code>.</p>
+    <p>Returns <code>400</code> if <code>period</code> isn't <code>week</code> or <code>month</code>, <code>start</code> or <code>end</code> is missing, or there's no budget data for the period. Returns <code>403</code> if you haven't allowed AI insights, and <code>429</code> if Groq has had too many requests.</p>
+  </div>
+
   <h2>Friendships</h2>
   <p>A friendship starts as <code>pending</code> when sent, then the receiver changes it to <code>accepted</code> or <code>declined</code>.</p>
 
@@ -299,5 +358,6 @@
 
   <h2>Errors</h2>
   <p>Errors come back as <code>{ "error": "message" }</code>. Unknown routes return <code>404</code> with <code>{ "error": "Route not found" }</code>.</p>
+  <p>Any other error returns <code>500</code> with <code>{ "error": "Something went wrong, please check back again later." }</code>, unless it comes with its own status, like Groq's <code>429</code>.</p>
 </body>
 </html>
