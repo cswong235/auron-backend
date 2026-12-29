@@ -637,7 +637,7 @@ test("GET /ai-insights refuses a period that isn't week or month", async () => {
 
 test("POST /ai-insights asks Groq and saves its insight for the period", async () => {
   pool.query
-    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z" }] })
+    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z", default_currency: "MYR", rate: "1" }] })
     .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", budget: "30.00", spent_total: "12.50", remaining: "17.50" }] })
     .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", category: "Food", name: "Nasi lemak", amount_myr: "12.50" }] })
     .mockResolvedValueOnce({ rows: [{ id: 1, period: "week", period_start: "2026-11-01", content: INSIGHT_CONTENT }] });
@@ -712,4 +712,34 @@ test("POST /ai-insights doesn't save a reply that isn't in the expected shape", 
 
   expect(res.statusCode).toBe(500);
   expect(pool.query).toHaveBeenCalledTimes(3);
+});
+
+test("POST /ai-insights sends Groq the amounts in the user's currency", async () => {
+  // 1 MYR = 0.25 USD
+  pool.query
+    .mockResolvedValueOnce({ rows: [{ ai_consent_at: "2026-11-03T10:00:00.000Z", default_currency: "USD", rate: "0.25" }] })
+    .mockResolvedValueOnce({ rows: [{ date: "2026-11-01", budget: "40.00", spent_total: "20.00", remaining: "20.00" }] })
+    .mockResolvedValueOnce({
+      rows: [
+        { date: "2026-11-01", category: "Food", name: "Burger", input_amount: "3.00", input_currency: "USD", amount_myr: "12.05" },
+        { date: "2026-11-01", category: "Transportation", name: "Bus", input_amount: "8.00", input_currency: "MYR", amount_myr: "8.00" },
+      ],
+    })
+    .mockResolvedValueOnce({ rows: [{ id: 1, period: "week", period_start: "2026-11-01", content: INSIGHT_CONTENT }] });
+  askGroq.mockResolvedValueOnce(JSON.stringify(INSIGHT_CONTENT));
+
+  const res = await request(app).post("/ai-insights").set(AUTH).send(WEEK);
+  console.log("43. POST /ai-insights sends Groq the amounts in the user's currency:", res.statusCode, res.body);
+
+  expect(res.statusCode).toBe(201);
+
+  const systemPrompt = askGroq.mock.calls[0][0];
+  const question = askGroq.mock.calls[0][1];
+  expect(systemPrompt).toContain("All amounts are in USD.");
+  // RM40, RM20 and RM20 become $10, $5 and $5
+  expect(question).toContain("2026-11-01: budget 10.00, spent 5.00, remaining 5.00");
+  // Typed in USD, so the typed $3.00 is sent instead of converting RM12.05
+  expect(question).toContain("2026-11-01, Food, Burger, 3.00");
+  // Typed in MYR, so RM8.00 is converted to $2.00
+  expect(question).toContain("2026-11-01, Transportation, Bus, 2.00");
 });

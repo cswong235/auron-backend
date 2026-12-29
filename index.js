@@ -192,6 +192,12 @@ app.get('/ai-insights', verifySession, async (req, res) => {
     res.json(result.rows);
 });
 
+// Converts an MYR amount into the user's currency, rounded to 2 decimal places
+// rate is how much of the user's currency 1 MYR buys, e.g. "40.00" at 0.25 gives "10.00"
+function fromMyr(amountMyr, rate){
+    return (Math.round(Number(amountMyr) * rate * 100) / 100).toFixed(2);
+}
+
 app.post('/ai-insights', verifySession, async (req, res) => {
     // Destructures request body to get the selected period (weekly or monthly), and the start and end dates
     const { period, start, end } = req.body;
@@ -202,14 +208,20 @@ app.post('/ai-insights', verifySession, async (req, res) => {
         return res.status(400).json({ error: "Date range is missing." });
     }
 
-    // Checks if the user has already consented to AI usage
+    // Checks if the user has already consented to AI usagem and gets their currency and rate
     const userResult = await pool.query(`
-        SELECT ai_consent_at FROM users
-        WHERE id = $1
+        SELECT u.ai_consent_at, s.default_currency, r.rate
+        FROM users u
+        JOIN user_settings s ON s.user_id = u.id
+        LEFT JOIN exchange_rates r ON r.currency = s.default_currency
+        WHERE u.id = $1
     `, [req.user.userId]);
-    if(userResult.rows[0].ai_consent_at === null){
+    const user = userResult.rows[0];
+    if(user.ai_consent_at === null){
         return res.status(403).json({ error: "Please allow AI insights first." });
     }
+    const currency = user.default_currency;
+    const rate = Number(user.rate);
 
     // Selects the total amount of money spent per day, each day's budget + adjustments,
     // and each day's spendings between the start and end dates
@@ -229,7 +241,8 @@ app.post('/ai-insights', verifySession, async (req, res) => {
     // Fetches different types of expenses and their amounts for each day
     // between the start and end dates
     const expensesResult = await pool.query(`
-        SELECT to_char(d.date, 'YYYY-MM-DD') AS date, c.name AS category, e.name, e.amount_myr
+        SELECT to_char(d.date, 'YYYY-MM-DD') AS date, c.name AS category, e.name,
+            e.input_amount, e.input_currency, e.amount_myr
         FROM expenses e
         JOIN daily_budgets d ON e.day_id = d.id
         JOIN categories c ON e.category_id = c.id
@@ -242,8 +255,9 @@ app.post('/ai-insights', verifySession, async (req, res) => {
     // First state the period and start and end date
     let question = `Period: ${period} from ${start} to ${end}\n\nDaily budgets:\n`;
     // States each day's budget, how much money that was spent for each day and how much money was left
+    // The days are stored in MYR, so convert them to the user's currency first
     for(const day of daysResult.rows){
-        question += `${day.date}: budget ${day.budget}, spent ${day.spent_total}, remaining ${day.remaining}\n`;
+        question += `${day.date}: budget ${fromMyr(day.budget, rate)}, spent ${fromMyr(day.spent_total, rate)}, remaining ${fromMyr(day.remaining, rate)}\n`;
     }
     // States expenses (if any), including dates, categories, names and the amount spent
     question += "\nExpenses:\n";
@@ -251,12 +265,17 @@ app.post('/ai-insights', verifySession, async (req, res) => {
         question += "No expenses logged.\n";
     }
     for(const expense of expensesResult.rows){
-        question += `${expense.date}, ${expense.category}, ${expense.name}, ${expense.amount_myr}\n`;
+        // Use the amount as it was typed if it's in the user's currency, otherwise convert the MYR amount
+        let amount = fromMyr(expense.amount_myr, rate);
+        if(expense.input_currency === currency){
+            amount = Number(expense.input_amount).toFixed(2);
+        }
+        question += `${expense.date}, ${expense.category}, ${expense.name}, ${amount}\n`;
     }
 
     const systemPrompt =
         "You are a friendly budgeting coach for a student who uses a daily budget app. " +
-        "All amounts are in MYR. Base every point on the data you are given. " +
+        `All amounts are in ${currency}. Base every point on the data you are given. ` +
         "Reply with JSON only, no other text, in this exact shape: " +
         '{"good_progress": ["..."], "criticism": ["..."], "what_to_improve": ["..."]}. ' +
         "Give 1 to 3 items in each list. Each item is one short sentence.";
